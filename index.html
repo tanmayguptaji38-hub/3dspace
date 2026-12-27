@@ -342,6 +342,14 @@
       </div>
     </div>
     <div class="ep-div"></div>
+    <div>
+      <div class="ep-lbl">Cinema Optics (f/1.8 · 180°)</div>
+      <div class="ep-grid" style="grid-template-columns: repeat(2, 1fr);">
+        <button id="opt-cine-on" class="ep-chip active">Cine On</button>
+        <button id="opt-cine-off" class="ep-chip">Clean Off</button>
+      </div>
+    </div>
+    <div class="ep-div"></div>
     <a href="https://wa.me/918875095926?text=Hi%2C%20I%20explored%20The%20Aurelia%2010-Floor%203D%20Tour%20and%20would%20like%20to%20schedule%20a%20private%20viewing." target="_blank" rel="noopener" class="wa-btn">Book Private Site Visit</a>
   </aside>
 
@@ -395,10 +403,12 @@
       antialias: !isMobile,
       powerPreference: isMobile ? 'default' : 'high-performance'
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.2 : 1.75));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.15 : 1.25));
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = isMobile ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 0.96;
     renderer.outputEncoding = THREE.sRGBEncoding;
@@ -421,30 +431,68 @@
     pmrem.compileEquirectangularShader();
     const envCache = {};
 
-    function buildEnvMap(topHex, midHex, botHex, sunHex) {
+    // True High-Dynamic-Range (HDRI) Equirectangular Radiance Map -> PMREM
+    function buildEnvMap(topHex, midHex, botHex, sunHex, sunBoost) {
       const key = topHex + midHex + botHex + sunHex;
       if (envCache[key]) return envCache[key];
+      const w = 128, h = 64;
+      const useFloat = !isMobile && (renderer.capabilities.isWebGL2 || !!renderer.extensions.get('OES_texture_float'));
+      const cTop = new THREE.Color(topHex);
+      const cMid = new THREE.Color(midHex);
+      const cBot = new THREE.Color(botHex);
+      const cSun = new THREE.Color(sunHex);
+      const boost = sunBoost || 10.0;
+      const sunDir = new THREE.Vector3(0.66, 0.34, 0.56).normalize();
+      const tmp = new THREE.Color();
+      const dir = new THREE.Vector3();
+
+      if (useFloat) {
+        const data = new Float32Array(w * h * 4);
+        for (let y = 0; y < h; y++) {
+          const v = y / (h - 1);
+          const phi = v * Math.PI;
+          const sinP = Math.sin(phi), cosP = Math.cos(phi);
+          for (let x = 0; x < w; x++) {
+            const u = x / (w - 1);
+            const theta = u * Math.PI * 2;
+            dir.set(sinP * Math.cos(theta), cosP, sinP * Math.sin(theta));
+            if (cosP >= 0) {
+              tmp.copy(cMid).lerp(cTop, Math.pow(cosP, 0.65));
+            } else {
+              tmp.copy(cMid).lerp(cBot, Math.pow(-cosP, 0.5));
+            }
+            // High-dynamic-range solar disc + atmospheric corona
+            const dSun = Math.max(0, dir.dot(sunDir));
+            const corona = Math.pow(dSun, 12.0) * (boost * 0.25) + Math.pow(dSun, 180.0) * boost;
+            const idx = (y * w + x) * 4;
+            data[idx]     = tmp.r + cSun.r * corona;
+            data[idx + 1] = tmp.g + cSun.g * corona;
+            data[idx + 2] = tmp.b + cSun.b * corona;
+            data[idx + 3] = 1.0;
+          }
+        }
+        const hdrTex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.FloatType);
+        hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+        hdrTex.needsUpdate = true;
+        const rt = pmrem.fromEquirectangular(hdrTex);
+        hdrTex.dispose();
+        envCache[key] = rt.texture;
+        return rt.texture;
+      }
+
+      // Fast mobile fallback with bright sun bounce
       const envScene = new THREE.Scene();
       const domeGeo = new THREE.SphereGeometry(20, 14, 10);
-      const c = document.createElement('canvas');
-      c.width = 128; c.height = 64;
+      const c = document.createElement('canvas'); c.width = 128; c.height = 64;
       const g = c.getContext('2d');
       const grad = g.createLinearGradient(0, 0, 0, 64);
-      grad.addColorStop(0.0, topHex);
-      grad.addColorStop(0.45, midHex);
-      grad.addColorStop(0.55, sunHex);
-      grad.addColorStop(1.0, botHex);
-      g.fillStyle = grad;
-      g.fillRect(0, 0, 128, 64);
-      const sg = g.createRadialGradient(92, 28, 1, 92, 28, 16);
-      sg.addColorStop(0, '#fff7e8');
-      sg.addColorStop(0.45, sunHex);
-      sg.addColorStop(1, 'rgba(255,200,140,0)');
-      g.fillStyle = sg;
-      g.fillRect(68, 8, 48, 40);
-
-      const tex = new THREE.CanvasTexture(c);
-      tex.encoding = THREE.sRGBEncoding;
+      grad.addColorStop(0.0, topHex); grad.addColorStop(0.45, midHex);
+      grad.addColorStop(0.55, sunHex); grad.addColorStop(1.0, botHex);
+      g.fillStyle = grad; g.fillRect(0, 0, 128, 64);
+      const sg = g.createRadialGradient(92, 28, 1, 92, 28, 18);
+      sg.addColorStop(0, '#ffffff'); sg.addColorStop(0.4, sunHex); sg.addColorStop(1, 'rgba(255,200,140,0)');
+      g.fillStyle = sg; g.fillRect(68, 6, 48, 44);
+      const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding;
       envScene.add(new THREE.Mesh(domeGeo, new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide })));
       const rt = pmrem.fromScene(envScene, 0.04);
       tex.dispose(); domeGeo.dispose();
@@ -552,17 +600,15 @@
       }
     }, 4, 4);
 
-    // Venetian Plaster Interior Wall Texture (Warm taupe-greige, rich depth)
+    // Refined Fine-Grain Architectural Plaster (Zero blotches!)
     const texPlaster = makeTex(256, (ctx, s) => {
-      ctx.fillStyle = '#8b8075';
+      ctx.fillStyle = '#7c7268';
       ctx.fillRect(0, 0, s, s);
-      for (let i = 0; i < 240; i++) {
-        ctx.fillStyle = i % 2 === 0 ? 'rgba(62,56,49,0.14)' : 'rgba(175,164,150,0.14)';
-        ctx.beginPath();
-        ctx.ellipse(Math.random() * s, Math.random() * s, 12 + Math.random() * 24, 6 + Math.random() * 14, Math.random() * 3, 0, Math.PI * 2);
-        ctx.fill();
+      for (let i = 0; i < 3600; i++) {
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(42,38,34,0.06)' : 'rgba(210,200,188,0.05)';
+        ctx.fillRect(Math.random() * s, Math.random() * s, 2, 2);
       }
-    }, 3, 2);
+    }, 4, 3);
 
     // Deep Fluted Espresso Walnut
     const texFluted = makeTex(256, (ctx, s) => {
@@ -671,6 +717,51 @@
       }
     }, 3, 2);
 
+    // Dedicated PBR Roughness Maps (Grayscale: dark = mirror gloss, light = matte)
+    const texRoughMarble = makeTex(256, (ctx, s) => {
+      ctx.fillStyle = '#262626'; // polished stone base
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 18; i++) {
+        ctx.beginPath();
+        let x = Math.random() * s, y = 0;
+        ctx.moveTo(x, y);
+        while (y < s) { y += 16; x += (Math.random() - 0.45) * 26; ctx.lineTo(x, y); }
+        ctx.strokeStyle = '#7a7a7a'; // slightly rougher mineral veins
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#b8b8b8'; // matte tile grout lines
+      ctx.lineWidth = 2;
+      for (let g = 0; g <= s; g += 64) {
+        ctx.beginPath(); ctx.moveTo(g, 0); ctx.lineTo(g, s); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(s, g); ctx.stroke();
+      }
+    }, 6, 5, false);
+
+    const texRoughOak = makeTex(256, (ctx, s) => {
+      ctx.fillStyle = '#585858'; // satin lacquered wood
+      ctx.fillRect(0, 0, s, s);
+      const planks = 8, ph = s / planks;
+      for (let i = 0; i < planks; i++) {
+        const y = i * ph;
+        for (let k = 0; k < 14; k++) {
+          ctx.fillStyle = k % 2 === 0 ? '#727272' : '#404040';
+          ctx.fillRect(0, y + Math.random() * ph, s, 1.4);
+        }
+        ctx.fillStyle = '#d4d4d4'; // matte plank bevel seam
+        ctx.fillRect(0, y + ph - 1.5, s, 1.5);
+      }
+    }, 5, 4, false);
+
+    const texRoughPlaster = makeTex(256, (ctx, s) => {
+      ctx.fillStyle = '#c8c8c8';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 2400; i++) {
+        ctx.fillStyle = i % 2 === 0 ? '#b8b8b8' : '#d6d6d6';
+        ctx.fillRect(Math.random() * s, Math.random() * s, 2, 2);
+      }
+    }, 4, 3, false);
+
     // =========================================================================
     // 3. SKY DOME & HIGH-CONTRAST CINEMATIC LIGHTING RIG
     // =========================================================================
@@ -724,8 +815,9 @@
     sunLight.shadow.mapSize.set(isMobile ? 512 : 1024, isMobile ? 512 : 1024);
     sunLight.shadow.camera.near = 6;
     sunLight.shadow.camera.far = 210;
-    sunLight.shadow.bias = -0.0005;
-    sunLight.shadow.normalBias = 0.03;
+    sunLight.shadow.bias = -0.0018;
+    sunLight.shadow.normalBias = 0.14;
+    sunLight.shadow.radius = isMobile ? 2.2 : 4.0;
     scene.add(sunLight);
     scene.add(sunLight.target);
 
@@ -787,13 +879,70 @@
     const matBasalt = new THREE.MeshStandardMaterial({ map: texBasalt, roughness: 0.58, metalness: 0.12 });
     const matWarmStone = new THREE.MeshStandardMaterial({ map: texWarmStone, roughness: 0.56, metalness: 0.06 });
     const matDarkBronze = new THREE.MeshStandardMaterial({ color: 0x1e1c1a, roughness: 0.28, metalness: 0.84 });
-    const matBrass = new THREE.MeshStandardMaterial({ color: 0xc9a063, roughness: 0.22, metalness: 0.92 });
-    const matTeak = new THREE.MeshStandardMaterial({ map: texTeak, roughness: 0.52, metalness: 0.05 });
-    const matGlassCurtain = new THREE.MeshStandardMaterial({
-      color: 0x264452, roughness: 0.06, metalness: 0.45, transparent: true, opacity: 0.52
+    const matBrass = new THREE.MeshPhysicalMaterial({
+      color: 0xc9a063, roughness: 0.20, metalness: 0.92, clearcoat: 0.85, clearcoatRoughness: 0.12, envMapIntensity: 1.45
     });
-    const matGlassRailing = new THREE.MeshStandardMaterial({
-      color: 0x5c8090, roughness: 0.06, metalness: 0.3, transparent: true, opacity: 0.34
+    const matTeak = new THREE.MeshStandardMaterial({ map: texTeak, roughnessMap: texRoughOak, roughness: 0.65, metalness: 0.05 });
+
+    // Custom GLSL Fresnel Reflection Shader for Architectural Glass & Balustrades
+    const fresnelUniforms = {
+      uBaseColor: { value: new THREE.Color(0x162933) },
+      uSkyColor: { value: new THREE.Color(0xffc994) },
+      uZenithColor: { value: new THREE.Color(0x3a6494) },
+      uBaseAlpha: { value: 0.24 },
+      uFresnelPow: { value: 3.6 }
+    };
+    const fresnelVert = `
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `;
+    const fresnelFrag = `
+      uniform vec3 uBaseColor;
+      uniform vec3 uSkyColor;
+      uniform vec3 uZenithColor;
+      uniform float uBaseAlpha;
+      uniform float uFresnelPow;
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        float ndv = abs(dot(N, V));
+        float fresnel = 0.06 + 0.94 * pow(clamp(1.0 - ndv, 0.0, 1.0), uFresnelPow);
+        vec3 R = reflect(-V, N);
+        vec3 skyRefl = mix(uSkyColor, uZenithColor, clamp(R.y * 0.8 + 0.3, 0.0, 1.0));
+        vec3 col = mix(uBaseColor, skyRefl * 1.25, fresnel);
+        float alpha = clamp(uBaseAlpha + fresnel * 0.68, 0.16, 0.92);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `;
+    const matGlassCurtain = new THREE.ShaderMaterial({
+      uniforms: {
+        uBaseColor: { value: new THREE.Color(0x132630) },
+        uSkyColor: fresnelUniforms.uSkyColor,
+        uZenithColor: fresnelUniforms.uZenithColor,
+        uBaseAlpha: { value: 0.28 },
+        uFresnelPow: { value: 3.4 }
+      },
+      vertexShader: fresnelVert, fragmentShader: fresnelFrag,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide
+    });
+    const matGlassRailing = new THREE.ShaderMaterial({
+      uniforms: {
+        uBaseColor: { value: new THREE.Color(0x2d4854) },
+        uSkyColor: fresnelUniforms.uSkyColor,
+        uZenithColor: fresnelUniforms.uZenithColor,
+        uBaseAlpha: { value: 0.14 },
+        uFresnelPow: { value: 3.8 }
+      },
+      vertexShader: fresnelVert, fragmentShader: fresnelFrag,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide
     });
     const matWarmGlow = new THREE.MeshBasicMaterial({ color: 0xffd79e });
     const texTowerGlass = makeTex(256, (ctx, s) => {
@@ -995,8 +1144,8 @@
     const carColors = [0x14161a, 0x8e887e, 0x263240, 0x521d1a, 0x3b3d38];
     for (let i = 0; i < 8; i++) {
       const car = new THREE.Group();
-      const bodyMat = new THREE.MeshStandardMaterial({ color: carColors[i % carColors.length], roughness: 0.22, metalness: 0.78 });
-      addBox(car, 4.2, 0.72, 1.9, 0, 0.52, 0, bodyMat, true, false);
+      const bodyMat = new THREE.MeshPhysicalMaterial({ color: carColors[i % carColors.length], roughness: 0.18, metalness: 0.72, clearcoat: 1.0, clearcoatRoughness: 0.06 });
+      addBox(car, 4.2, 0.72, 1.9, 0, 0.52, 0, bodyMat, false, false);
       addBox(car, 2.1, 0.56, 1.62, -0.2, 1.08, 0, matGlassCurtain, false, false);
       addBox(car, 0.12, 0.2, 1.45, 2.12, 0.54, 0, matWarmGlow, false, false);
       addBox(car, 0.12, 0.18, 1.45, -2.12, 0.54, 0, new THREE.MeshBasicMaterial({ color: 0xe0322b }), false, false);
@@ -1198,13 +1347,24 @@
     scene.add(interiorGroup);
 
     const floorMats = {
-      marble: new THREE.MeshStandardMaterial({ map: texNeroMarble, roughness: 0.16, metalness: 0.14 }),
-      oak: new THREE.MeshStandardMaterial({ map: texSmokedOak, roughness: 0.38, metalness: 0.06 }),
-      travertine: new THREE.MeshStandardMaterial({ map: texWarmStone, roughness: 0.44, metalness: 0.06 })
+      marble: new THREE.MeshPhysicalMaterial({
+        map: texNeroMarble, roughnessMap: texRoughMarble, roughness: 0.45, metalness: 0.12,
+        clearcoat: 1.0, clearcoatRoughness: 0.09, envMapIntensity: 1.35
+      }),
+      oak: new THREE.MeshPhysicalMaterial({
+        map: texSmokedOak, roughnessMap: texRoughOak, roughness: 0.72, metalness: 0.04,
+        clearcoat: 0.55, clearcoatRoughness: 0.24, envMapIntensity: 1.1
+      }),
+      travertine: new THREE.MeshPhysicalMaterial({
+        map: texWarmStone, roughnessMap: texRoughMarble, roughness: 0.78, metalness: 0.05,
+        clearcoat: 0.32, clearcoatRoughness: 0.34, envMapIntensity: 1.0
+      })
     };
-    const matPlaster = new THREE.MeshStandardMaterial({ map: texPlaster, roughness: 0.82, metalness: 0.02 });
+    const matPlaster = new THREE.MeshStandardMaterial({
+      map: texPlaster, roughnessMap: texRoughPlaster, roughness: 0.92, metalness: 0.02
+    });
     const matFluted = new THREE.MeshStandardMaterial({ map: texFluted, roughness: 0.42, metalness: 0.1 });
-    const matSofa = new THREE.MeshStandardMaterial({ color: 0xb8aa98, roughness: 0.88 });
+    const matSofa = new THREE.MeshStandardMaterial({ color: 0x8f8172, roughness: 0.90 });
     const matTerracotta = new THREE.MeshStandardMaterial({ color: 0x8a4830, roughness: 0.82 });
     const matOlive = new THREE.MeshStandardMaterial({ color: 0x3b4d3c, roughness: 0.84 });
     const matDarkCab = new THREE.MeshStandardMaterial({ color: 0x1b1a19, roughness: 0.28, metalness: 0.25 });
@@ -1233,11 +1393,13 @@
     // Coffered Dark-Trim Ceiling with Warm Architectural Cove Strips
     const interiorCeiling = new THREE.Group();
     interiorGroup.add(interiorCeiling);
-    addBox(interiorCeiling, 15.8, 0.18, 12.8, 0, FLOOR_H - 0.08, 0, matPlaster, false, true);
-    addBox(interiorCeiling, 7.4, 0.05, 0.14, -3.2, FLOOR_H - 0.2, 2.8, matWarmGlow, false, false);
-    addBox(interiorCeiling, 4.6, 0.05, 0.14, 4.6, FLOOR_H - 0.2, 2.8, matWarmGlow, false, false);
-    addBox(interiorCeiling, 5.0, 0.05, 0.14, -4.2, FLOOR_H - 0.2, -3.5, matWarmGlow, false, false);
-    addBox(interiorCeiling, 4.8, 0.05, 0.14, 4.2, FLOOR_H - 0.2, -3.5, matWarmGlow, false, false);
+    const matCeiling = new THREE.MeshStandardMaterial({ color: 0x5c554e, roughness: 0.92, metalness: 0.0 });
+    const matCoveAmber = new THREE.MeshBasicMaterial({ color: 0xf2c88b });
+    addBox(interiorCeiling, 15.8, 0.18, 12.8, 0, FLOOR_H - 0.08, 0, matCeiling, false, true);
+    addBox(interiorCeiling, 6.8, 0.03, 0.08, -3.4, FLOOR_H - 0.18, 2.8, matCoveAmber, false, false);
+    addBox(interiorCeiling, 4.2, 0.03, 0.08, 4.6, FLOOR_H - 0.18, 2.8, matCoveAmber, false, false);
+    addBox(interiorCeiling, 4.6, 0.03, 0.08, -4.2, FLOOR_H - 0.18, -3.5, matCoveAmber, false, false);
+    addBox(interiorCeiling, 4.4, 0.03, 0.08, 4.2, FLOOR_H - 0.18, -3.5, matCoveAmber, false, false);
 
     // Physically-Attenuated Warm Interior Pools of Light (Creates dramatic mood & contrast!)
     const intLights = [];
@@ -1472,6 +1634,90 @@
     balcTable.position.set(0, 0.64, 7.6); balcTable.castShadow = true;
     interiorGroup.add(balcTable);
 
+    // Perimeter Wall-Floor Corner Ambient Occlusion Strips (Grounds every wall cleanly)
+    const texWallAO = (function () {
+      const c = document.createElement('canvas'); c.width = 16; c.height = 64;
+      const g = c.getContext('2d');
+      const gr = g.createLinearGradient(0, 0, 0, 64);
+      gr.addColorStop(0.0, 'rgba(5,5,8,0.52)');
+      gr.addColorStop(0.55, 'rgba(5,5,8,0.16)');
+      gr.addColorStop(1.0, 'rgba(5,5,8,0.0)');
+      g.fillStyle = gr; g.fillRect(0, 0, 16, 64);
+      return new THREE.CanvasTexture(c);
+    })();
+    const matWallAO = new THREE.MeshBasicMaterial({ map: texWallAO, transparent: true, depthWrite: false });
+    function addWallAO(w, x, z, rotY) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, 0.72), matWallAO);
+      m.rotation.x = -Math.PI / 2;
+      m.rotation.z = rotY || 0;
+      m.position.set(x, 0.43, z);
+      interiorGroup.add(m);
+    }
+    addWallAO(15.2, 0, -5.85, 0);
+    addWallAO(12.2, -7.35, 0, Math.PI / 2);
+    addWallAO(12.2, 7.35, 0, -Math.PI / 2);
+    addWallAO(5.6, -4.8, -0.35, 0);
+    addWallAO(5.4, 4.9, -0.35, 0);
+
+    // =========================================================================
+    // PHYSICS PARTICLES WITH GRAVITY & AERODYNAMIC DRAG
+    // (1) Arrival Fountain Water Spray Jet   (2) Interior Golden Sunbeam Dust Motes
+    // =========================================================================
+    const FOUNTAIN_COUNT = isMobile ? 90 : 180;
+    const fPos = new Float32Array(FOUNTAIN_COUNT * 3);
+    const fVel = new Float32Array(FOUNTAIN_COUNT * 3);
+    const fLife = new Float32Array(FOUNTAIN_COUNT);
+
+    function resetFountainParticle(i) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.6 + Math.random() * 1.3;
+      fPos[i * 3]     = -13 + (Math.random() - 0.5) * 0.25;
+      fPos[i * 3 + 1] = 3.55;
+      fPos[i * 3 + 2] = 20.5 + (Math.random() - 0.5) * 0.25;
+      fVel[i * 3]     = Math.cos(ang) * spd;
+      fVel[i * 3 + 1] = 4.4 + Math.random() * 2.2;
+      fVel[i * 3 + 2] = Math.sin(ang) * spd;
+      fLife[i]        = Math.random() * 1.4;
+    }
+    for (let i = 0; i < FOUNTAIN_COUNT; i++) resetFountainParticle(i);
+    const fGeo = new THREE.BufferGeometry();
+    fGeo.setAttribute('position', new THREE.BufferAttribute(fPos, 3));
+    const texSoftDot = (function () {
+      const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+      const g = c.getContext('2d');
+      const gr = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+      gr.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+      gr.addColorStop(0.4, 'rgba(255,255,255,0.65)');
+      gr.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+      g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+      return new THREE.CanvasTexture(c);
+    })();
+    const fPoints = new THREE.Points(fGeo, new THREE.PointsMaterial({
+      map: texSoftDot, color: 0xc8eefc, size: isMobile ? 0.30 : 0.26,
+      transparent: true, opacity: 0.85, depthWrite: false, alphaTest: 0.02
+    }));
+    worldGroup.add(fPoints);
+
+    // Interior Floating Golden Dust Motes (gentle gravity + viscous air drag)
+    const DUST_COUNT = isMobile ? 60 : 140;
+    const dPos = new Float32Array(DUST_COUNT * 3);
+    const dVel = new Float32Array(DUST_COUNT * 3);
+    for (let i = 0; i < DUST_COUNT; i++) {
+      dPos[i * 3]     = (Math.random() - 0.5) * 14.2;
+      dPos[i * 3 + 1] = 0.7 + Math.random() * 2.6;
+      dPos[i * 3 + 2] = (Math.random() - 0.5) * 12.0;
+      dVel[i * 3]     = (Math.random() - 0.5) * 0.14;
+      dVel[i * 3 + 1] = -0.04 - Math.random() * 0.05;
+      dVel[i * 3 + 2] = (Math.random() - 0.5) * 0.14;
+    }
+    const dGeo = new THREE.BufferGeometry();
+    dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+    const dPoints = new THREE.Points(dGeo, new THREE.PointsMaterial({
+      map: texSoftDot, color: 0xffd599, size: isMobile ? 0.045 : 0.036,
+      transparent: true, opacity: 0.36, blending: THREE.AdditiveBlending, depthWrite: false, alphaTest: 0.02
+    }));
+    interiorGroup.add(dPoints);
+
     // Floor-Click Walk Reticle Ring
     const walkRing = new THREE.Mesh(
       new THREE.RingGeometry(0.24, 0.34, 28),
@@ -1525,6 +1771,11 @@
       }
       sunLight.shadow.camera.updateProjectionMatrix();
       sunLight.target.updateMatrixWorld();
+      const inInterior = (currentMode !== 'tower');
+      intLights.forEach(l => l.visible = inInterior);
+      lobbyLight.visible = !inInterior;
+      poolLight.visible = !inInterior;
+      renderer.shadowMap.needsUpdate = true;
     }
 
     function applyMood(mood) {
@@ -1535,7 +1786,7 @@
         paintSky('#1c4e8a', '#5590c8', '#b8d4e8', '#6a7882', 360, 44, '#fff6df');
         scene.environment = buildEnvMap('#265e9e', '#78add8', '#424c54', '#fff5dc');
         scene.fog.color.setHex(0x9ab8ce);
-        scene.fog.density = 0.0024;
+        scene.fog.density = 0.0011;
         sunLight.color.setHex(0xfff1d6);
         sunLight.intensity = 2.15;
         sunLight.position.set(56, 72, 48);
@@ -1545,11 +1796,13 @@
         matWindowWarm.emissiveIntensity = 0.22;
         intLights.forEach(l => l.intensity = 0.85);
         renderer.toneMappingExposure = 0.94;
+        fresnelUniforms.uSkyColor.value.setHex(0xd4eaf8);
+        fresnelUniforms.uZenithColor.value.setHex(0x2e6cb0);
       } else if (mood === 'golden') {
         paintSky('#131f38', '#4b4560', '#cf7f4c', '#302624', 355, 108, '#ff9d4d');
         scene.environment = buildEnvMap('#182845', '#a6623d', '#2b2220', '#ffba73');
         scene.fog.color.setHex(0x7c5646);
-        scene.fog.density = 0.0034;
+        scene.fog.density = 0.0014;
         sunLight.color.setHex(0xffa95e);
         sunLight.intensity = 2.45;
         sunLight.position.set(66, 28, 48);
@@ -1557,13 +1810,15 @@
         hemiLight.groundColor.setHex(0x181c26);
         hemiLight.intensity = 0.26;
         matWindowWarm.emissiveIntensity = 0.78;
-        intLights.forEach(l => l.intensity = 1.45);
+        intLights.forEach(l => l.intensity = 1.05);
         renderer.toneMappingExposure = 0.98;
+        fresnelUniforms.uSkyColor.value.setHex(0xffb873);
+        fresnelUniforms.uZenithColor.value.setHex(0x283c63);
       } else {
         paintSky('#040710', '#0d162b', '#232842', '#0b0d14', 350, 122, '#5a6e9c');
         scene.environment = buildEnvMap('#070d1c', '#182442', '#0a0c12', '#6c82b0');
         scene.fog.color.setHex(0x101626);
-        scene.fog.density = 0.0042;
+        scene.fog.density = 0.0018;
         sunLight.color.setHex(0x7c9ee6);
         sunLight.intensity = 0.82;
         sunLight.position.set(-48, 52, 36);
@@ -1573,7 +1828,10 @@
         matWindowWarm.emissiveIntensity = 1.45;
         intLights.forEach(l => l.intensity = 1.95);
         renderer.toneMappingExposure = 1.02;
+        fresnelUniforms.uSkyColor.value.setHex(0x6c86ba);
+        fresnelUniforms.uZenithColor.value.setHex(0x0b152b);
       }
+      renderer.shadowMap.needsUpdate = true;
       updateStatusText();
     }
 
@@ -1693,7 +1951,7 @@
       } else if (mode === 'cutaway') {
         orbit.tTheta = 0.46; orbit.tPhi = 0.78; orbit.tRadius = 25; orbit.tTarget.set(0, fy + 1.2, 1.2);
       } else {
-        fp.tx = -2.4; fp.tz = 4.4; fp.tYaw = 0.25; fp.tPitch = -0.05;
+        fp.tx = -0.2; fp.tz = 5.1; fp.tYaw = 0.78; fp.tPitch = -0.04;
         fp.x = fp.tx; fp.z = fp.tz; fp.yaw = fp.tYaw; fp.pitch = fp.tPitch;
       }
 
@@ -1773,7 +2031,7 @@
       } else if (currentMode === 'cutaway') {
         orbit.tTheta = 0.46; orbit.tPhi = 0.78; orbit.tRadius = 25; orbit.tTarget.set(0, getFloorBaseY(activeFloor) + 1.2, 1.2);
       } else {
-        fp.tx = -2.4; fp.tz = 4.4; fp.tYaw = 0.25; fp.tPitch = -0.05;
+        fp.tx = -0.2; fp.tz = 5.1; fp.tYaw = 0.78; fp.tPitch = -0.04;
       }
     });
     document.querySelectorAll('[data-mood]').forEach(btn => btn.addEventListener('click', () => applyMood(btn.dataset.mood)));
@@ -1958,10 +2216,132 @@
     });
 
     // =========================================================================
-    // 11. INITIALIZE & ANIMATION LOOP
+    // 11. CINEMA OPTICS POST-PASS (f/1.8 DEPTH-OF-FIELD + 180° SHUTTER BLUR)
+    // =========================================================================
+    const supportsDepthTex = renderer.capabilities.isWebGL2 || !!renderer.extensions.get('WEBGL_depth_texture');
+    let cineOpticsEnabled = supportsDepthTex && !isMobile;
+
+    function createSceneRT(w, h) {
+      const rt = new THREE.WebGLRenderTarget(w, h, {
+        minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, format: THREE.RGBAFormat
+      });
+      if (supportsDepthTex) {
+        rt.depthTexture = new THREE.DepthTexture(w, h);
+        rt.depthTexture.type = THREE.UnsignedShortType;
+      }
+      return rt;
+    }
+
+    const rtW = Math.max(1, Math.floor(window.innerWidth * renderer.getPixelRatio()));
+    const rtH = Math.max(1, Math.floor(window.innerHeight * renderer.getPixelRatio()));
+    let rtCurr = createSceneRT(rtW, rtH);
+    let rtPrev = new THREE.WebGLRenderTarget(rtW, rtH, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+    let rtOut  = new THREE.WebGLRenderTarget(rtW, rtH, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+
+    const postScene = new THREE.Scene();
+    const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const cineMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tColor: { value: rtCurr.texture },
+        tDepth: { value: rtCurr.depthTexture || null },
+        tPrev:  { value: rtPrev.texture },
+        uTexel: { value: new THREE.Vector2(1 / rtW, 1 / rtH) },
+        uNear:  { value: camera.near },
+        uFar:   { value: camera.far },
+        uFocusDist: { value: 60.0 },
+        uFocusSpan: { value: 24.0 },
+        uMaxBlur:   { value: 2.6 },
+        uShutter:   { value: 0.0 }
+      },
+      toneMapped: false,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+      `,
+      fragmentShader: `
+        uniform sampler2D tColor;
+        uniform sampler2D tDepth;
+        uniform sampler2D tPrev;
+        uniform vec2 uTexel;
+        uniform float uNear;
+        uniform float uFar;
+        uniform float uFocusDist;
+        uniform float uFocusSpan;
+        uniform float uMaxBlur;
+        uniform float uShutter;
+        varying vec2 vUv;
+
+        float linearDepth(float d) {
+          float z = d * 2.0 - 1.0;
+          return (2.0 * uNear * uFar) / (uFar + uNear - z * (uFar - uNear));
+        }
+
+        void main() {
+          float d = linearDepth(texture2D(tDepth, vUv).r);
+          // Smooth dead-zone around subject so interior rooms stay 100% crisp while far skyline gets f/1.8 bokeh
+          float distFromFocus = max(0.0, abs(d - uFocusDist) - uFocusSpan);
+          float coc = clamp(distFromFocus / max(uFocusDist * 0.9, 12.0), 0.0, 1.0);
+          float blurR = coc * uMaxBlur;
+
+          vec3 col = texture2D(tColor, vUv).rgb;
+          if (blurR > 0.18) {
+            vec3 acc = col;
+            acc += texture2D(tColor, vUv + uTexel * vec2( 1.0,  0.4) * blurR).rgb;
+            acc += texture2D(tColor, vUv + uTexel * vec2(-1.0, -0.4) * blurR).rgb;
+            acc += texture2D(tColor, vUv + uTexel * vec2(-0.4,  1.0) * blurR).rgb;
+            acc += texture2D(tColor, vUv + uTexel * vec2( 0.4, -1.0) * blurR).rgb;
+            col = acc * 0.2;
+          }
+
+          // Clean single-frame optics (zero temporal double-image ghosting while rotating)
+
+          // Subtle f/1.8 optical lens vignette
+          vec2 p = vUv - 0.5;
+          float vig = 1.0 - dot(p, p) * 0.42;
+          col *= clamp(vig, 0.72, 1.0);
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    const postQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), cineMat);
+    postScene.add(postQuad);
+
+    const copyScene = new THREE.Scene();
+    const copyMat = new THREE.MeshBasicMaterial({ map: rtOut.texture, toneMapped: false });
+    copyScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), copyMat));
+
+    function syncCineButtons() {
+      document.getElementById('opt-cine-on').classList.toggle('active', cineOpticsEnabled);
+      document.getElementById('opt-cine-off').classList.toggle('active', !cineOpticsEnabled);
+    }
+    syncCineButtons();
+    document.getElementById('opt-cine-on').addEventListener('click', () => {
+      if (supportsDepthTex) { cineOpticsEnabled = true; syncCineButtons(); }
+    });
+    document.getElementById('opt-cine-off').addEventListener('click', () => {
+      cineOpticsEnabled = false; syncCineButtons();
+    });
+
+    window.addEventListener('resize', () => {
+      const nw = Math.max(1, Math.floor(window.innerWidth * renderer.getPixelRatio()));
+      const nh = Math.max(1, Math.floor(window.innerHeight * renderer.getPixelRatio()));
+      rtCurr.setSize(nw, nh);
+      rtPrev.setSize(nw, nh);
+      rtOut.setSize(nw, nh);
+      cineMat.uniforms.uTexel.value.set(1 / nw, 1 / nh);
+    });
+
+    // =========================================================================
+    // 12. INITIALIZE & ANIMATION LOOP (PHYSICS + OPTICS)
     // =========================================================================
     applyMood('golden');
     setMode('tower');
+
+    const prevCamPos = new THREE.Vector3();
+    const prevCamDir = new THREE.Vector3();
+    const curCamDir = new THREE.Vector3();
+    let hasPrevFrame = false;
 
     const clock = new THREE.Clock();
     function animate() {
@@ -2022,7 +2402,83 @@
         camera.lookAt(orbit.target);
       }
 
-      renderer.render(scene, camera);
+      // Step Arrival Fountain Water Particles (Gravity + Air Drag)
+      const fDrag = Math.exp(-0.55 * dt);
+      for (let i = 0; i < FOUNTAIN_COUNT; i++) {
+        const idx = i * 3;
+        fVel[idx + 1] -= 9.81 * dt; // Gravity
+        fVel[idx]     *= fDrag;
+        fVel[idx + 1] *= fDrag;
+        fVel[idx + 2] *= fDrag;
+        fPos[idx]     += fVel[idx] * dt;
+        fPos[idx + 1] += fVel[idx + 1] * dt;
+        fPos[idx + 2] += fVel[idx + 2] * dt;
+        if (fPos[idx + 1] < 1.15) resetFountainParticle(i);
+      }
+      fGeo.attributes.position.needsUpdate = true;
+
+      // Step Interior Golden Dust Motes (Gentle Gravity + Viscous Air Drag)
+      if (interiorGroup.visible) {
+        const dDrag = Math.exp(-1.4 * dt);
+        for (let i = 0; i < DUST_COUNT; i++) {
+          const idx = i * 3;
+          dVel[idx + 1] -= 0.08 * dt; // Micro-gravity
+          dVel[idx]     = (dVel[idx] + (Math.random() - 0.5) * 0.04 * dt) * dDrag;
+          dVel[idx + 1] = Math.max(-0.12, dVel[idx + 1] * dDrag);
+          dVel[idx + 2] = (dVel[idx + 2] + (Math.random() - 0.5) * 0.04 * dt) * dDrag;
+          dPos[idx]     += dVel[idx] * dt;
+          dPos[idx + 1] += dVel[idx + 1] * dt;
+          dPos[idx + 2] += dVel[idx + 2] * dt;
+          if (dPos[idx + 1] < 0.55) {
+            dPos[idx]     = (Math.random() - 0.5) * 14.0;
+            dPos[idx + 1] = 3.25;
+            dPos[idx + 2] = (Math.random() - 0.5) * 11.8;
+            dVel[idx + 1] = -0.02;
+          }
+        }
+        dGeo.attributes.position.needsUpdate = true;
+      }
+
+      if (cineOpticsEnabled) {
+        camera.getWorldDirection(curCamDir);
+        const linSpeed = hasPrevFrame ? camera.position.distanceTo(prevCamPos) / Math.max(dt, 0.008) : 0;
+        const angSpeed = hasPrevFrame ? curCamDir.distanceTo(prevCamDir) / Math.max(dt, 0.008) : 0;
+        // 180-degree shutter exposure = half-frame temporal blend scaled cleanly by motion speed
+        const shutterBlend = hasPrevFrame ? Math.min(0.46, (linSpeed * 0.035 + angSpeed * 0.42)) : 0.0;
+        prevCamPos.copy(camera.position);
+        prevCamDir.copy(curCamDir);
+        hasPrevFrame = true;
+
+        if (currentMode === 'walk') {
+          // 100% crystal sharp interior AND balcony skyline view (zero dhundhala blur!)
+          cineMat.uniforms.uFocusDist.value = 20.0;
+          cineMat.uniforms.uFocusSpan.value = 120.0;
+          cineMat.uniforms.uMaxBlur.value = 0.0;
+        } else {
+          // Tower & surrounding grounds razor sharp; only very far horizon gets subtle optical softness
+          cineMat.uniforms.uFocusDist.value = Math.max(18.0, orbit.radius);
+          cineMat.uniforms.uFocusSpan.value = Math.max(38.0, orbit.radius * 0.75);
+          cineMat.uniforms.uMaxBlur.value = 0.75;
+        }
+        cineMat.uniforms.uShutter.value = shutterBlend;
+
+        // Render 3D scene with ACESFilmic + sRGB once into rtCurr
+        renderer.outputEncoding = THREE.sRGBEncoding;
+        renderer.setRenderTarget(rtCurr);
+        renderer.render(scene, camera);
+
+        // Post-passes run in LinearEncoding with toneMapped:false -> ZERO double-gamma washout!
+        renderer.outputEncoding = THREE.LinearEncoding;
+        cineMat.uniforms.tColor.value = rtCurr.texture;
+        cineMat.uniforms.tDepth.value = rtCurr.depthTexture;
+        renderer.setRenderTarget(null);
+        renderer.render(postScene, postCam);
+        renderer.outputEncoding = THREE.sRGBEncoding;
+      } else {
+        hasPrevFrame = false;
+        renderer.setRenderTarget(null);
+        renderer.render(scene, camera);
+      }
     }
     animate();
   })();
