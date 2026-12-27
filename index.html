@@ -244,13 +244,17 @@
         backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
         background: rgba(12, 13, 17, 0.88);
       }
-      .hud-brand { top: 10px; left: 10px; padding: 7px 11px; }
-      .brand-eyebrow { font-size: 8.5px; }
-      .brand-title { font-size: 18px; }
-      .brand-sub { display: none; }
-      .status-pill { margin-top: 4px; padding: 3px 8px; font-size: 10px; }
-      .mode-bar { top: 10px; right: 10px; padding: 3px; }
-      .mode-btn { padding: 6px 9px; font-size: 10.5px; }
+      .hud-brand {
+        top: 54px; left: 10px; padding: 0; background: transparent !important;
+        border: none; box-shadow: none;
+      }
+      .brand-eyebrow, .brand-title, .brand-sub { display: none; }
+      .status-pill { margin-top: 0; padding: 5px 10px; font-size: 10.5px; }
+      .mode-bar {
+        top: 10px; left: 10px; right: 10px; padding: 3px;
+        justify-content: space-between;
+      }
+      .mode-btn { flex: 1; text-align: center; padding: 7px 6px; font-size: 11px; }
       .floor-rail { left: 10px; padding: 5px 4px; }
       .fl-btn { min-width: 34px; height: 23px; padding: 0 5px; font-size: 10px; }
       .fl-tag { display: none; }
@@ -259,10 +263,10 @@
       #env-panel { right: 54px; width: 218px; }
       #unit-card { display: none; }
       #walk-hint { display: none !important; }
-      #mobile-controls { left: 10px; right: 10px; bottom: calc(64px + var(--safe-bottom)); }
-      .mc-cluster { padding: 6px; border-radius: 13px; }
-      .mc-grid { grid-template-columns: repeat(3, 36px); gap: 3px; }
-      .tp-btn { width: 36px; height: 36px; font-size: 12px; }
+      #mobile-controls { left: 10px; right: 10px; bottom: calc(60px + var(--safe-bottom)); }
+      .mc-cluster { padding: 5px; border-radius: 12px; background: rgba(12, 13, 17, 0.58) !important; }
+      .mc-grid { grid-template-columns: repeat(3, 34px); gap: 3px; }
+      .tp-btn { width: 34px; height: 34px; font-size: 12px; }
       #bottom-dock { bottom: calc(10px + var(--safe-bottom)); }
       .dock-pill { padding: 7px 11px; font-size: 11px; }
     }
@@ -402,7 +406,15 @@
     const scene = new THREE.Scene();
     scene.fog = new THREE.FogExp2(0x282124, 0.0038);
 
-    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.12, 650);
+    function computeResponsiveFov() {
+      const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+      if (aspect < 1.0) {
+        // Wide-angle architectural lens for portrait phones so rooms & tower span cleanly
+        return Math.min(84, Math.max(66, 46 / Math.pow(aspect, 0.62)));
+      }
+      return 48;
+    }
+    const camera = new THREE.PerspectiveCamera(computeResponsiveFov(), window.innerWidth / window.innerHeight, 0.12, 650);
 
     // PMREM Environment Map with warm sunset + cool sky bounce for real metallic/glass reflections
     const pmrem = new THREE.PMREMGenerator(renderer);
@@ -1940,6 +1952,7 @@
 
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
+      camera.fov = computeResponsiveFov();
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
     });
