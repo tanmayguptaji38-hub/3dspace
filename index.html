@@ -2219,7 +2219,7 @@
     // 11. CINEMA OPTICS POST-PASS (f/1.8 DEPTH-OF-FIELD + 180° SHUTTER BLUR)
     // =========================================================================
     const supportsDepthTex = renderer.capabilities.isWebGL2 || !!renderer.extensions.get('WEBGL_depth_texture');
-    let cineOpticsEnabled = supportsDepthTex && !isMobile;
+    let cineOpticsEnabled = supportsDepthTex;
 
     function createSceneRT(w, h) {
       const rt = new THREE.WebGLRenderTarget(w, h, {
